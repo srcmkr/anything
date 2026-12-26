@@ -164,7 +164,10 @@ fn sync_autostart(enabled: bool) {
     let path = config.join("autostart").join("anything.desktop");
     let icon = data_home().map(|d| d.join("anything").join("anything.svg"));
     // An AppImage runs from a different place every time; start the file.
-    let exe = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).map_or_else(std::env::current_exe, Ok);
+    let exe = match anything_update::layout::Install::current() {
+        anything_update::layout::Install::AppImage(image) => Ok(image),
+        _ => std::env::current_exe(),
+    };
     let result = exe.and_then(|exe| {
         let icon = match (&icon, enabled) {
             (Some(icon), true) => {

@@ -53,11 +53,22 @@ impl Install {
     }
 
     fn detect() -> Self {
-        if let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
-            return Install::AppImage(image);
-        }
         let exe = std::env::current_exe().and_then(|e| e.canonicalize()).unwrap_or_default();
-        Self::of(&exe)
+        let path = |name| std::env::var_os(name).map(PathBuf::from);
+        let image = path("APPIMAGE").filter(|p| p.is_file());
+        let dir = path("APPDIR").and_then(|d| d.canonicalize().ok());
+        Self::from_env(&exe, image, dir.as_deref())
+    }
+
+    /// `APPIMAGE` and `APPDIR` are inherited by everything an AppImage
+    /// starts, such as the shell in an editor's terminal. They are about this
+    /// program only if it runs from inside that `APPDIR`; otherwise `image` is
+    /// somebody else's file, and an update would overwrite it.
+    fn from_env(exe: &Path, image: Option<PathBuf>, dir: Option<&Path>) -> Self {
+        match (Self::of(exe), image, dir) {
+            (Install::Build, Some(image), Some(dir)) if exe.starts_with(dir.join("usr/bin")) => Install::AppImage(image),
+            (install, ..) => install,
+        }
     }
 
     fn of(exe: &Path) -> Self {
@@ -95,6 +106,22 @@ pub fn fill(template: &str, paths: &Paths) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_other_appimages_alone() {
+        let image = || Some(PathBuf::from("/home/me/apps/Editor.AppImage"));
+        let dir = Some(Path::new("/tmp/.mount_EditorAbCdEf"));
+        let from = |exe: &str, dir| Install::from_env(Path::new(exe), image(), dir);
+        // Started from the terminal of an editor that is an AppImage.
+        assert_eq!(from("/usr/bin/anything", dir), Install::Deb);
+        assert_eq!(from("/usr/local/bin/anything", dir), Install::Local);
+        assert_eq!(from("/home/me/anything/target/release/anything", dir), Install::Build);
+        assert_eq!(from("/tmp/.mount_AnythiGhIjKl/usr/bin/anything", dir), Install::Build);
+        assert_eq!(from("/usr/bin/anything", Some(Path::new("/"))), Install::Deb);
+        assert_eq!(from("/tmp/.mount_EditorAbCdEf/usr/bin/anything", None), Install::Build);
+        // Its own AppImage.
+        assert_eq!(from("/tmp/.mount_EditorAbCdEf/usr/bin/anything", dir), Install::AppImage(image().unwrap()));
+    }
 
     #[test]
     fn knows_where_it_runs() {
