@@ -10,7 +10,7 @@ use std::{
     sync::OnceLock,
 };
 
-use zbus::zvariant::{Fd, Value};
+use zbus::{Connection, Fd, Variant, block_on, fdo::DBusProxy};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
@@ -31,22 +31,24 @@ pub fn init() {
     std::thread::Builder::new()
         .name("anything-desktop".into())
         .spawn(|| {
-            let offers = zbus::blocking::Connection::session()
-                .ok()
-                .and_then(|bus| zbus::blocking::fdo::DBusProxy::new(&bus).ok())
-                .map(|dbus| {
-                    // Both are started on demand, so ask what can be activated too.
-                    let names = dbus.list_activatable_names().unwrap_or_default();
-                    let there = |name: &str| {
-                        names.iter().any(|n| n.as_str() == name)
-                            || name.try_into().is_ok_and(|n| dbus.name_has_owner(n).unwrap_or(false))
-                    };
-                    Offers { open_with: there(PORTAL), properties: there(FILE_MANAGER) }
-                })
-                .unwrap_or_default();
-            OFFERS.set(offers).ok();
+            OFFERS.set(block_on(find_offers()).unwrap_or_default()).ok();
         })
         .ok();
+}
+
+async fn find_offers() -> zbus::Result<Offers> {
+    let bus = Connection::session().await?;
+    let dbus = DBusProxy::new(&bus).await?;
+    // Both are started on demand, so ask what can be activated too.
+    let names = dbus.list_activatable_names().await.unwrap_or_default();
+    let there = async |name: &str| {
+        names.iter().any(|n| n.as_str() == name)
+            || match name.try_into() {
+                Ok(n) => dbus.name_has_owner(n).await.unwrap_or(false),
+                Err(_) => false,
+            }
+    };
+    Ok(Offers { open_with: there(PORTAL).await, properties: there(FILE_MANAGER).await })
 }
 
 pub fn offers() -> Offers {
@@ -66,8 +68,16 @@ pub fn file_uri(path: &Path) -> String {
     uri
 }
 
-fn session() -> Result<zbus::blocking::Connection, String> {
-    zbus::blocking::Connection::session().map_err(|e| e.to_string())
+/// Calls a method on the session bus and waits for its reply.
+fn call<B>(name: &str, path: &str, interface: &str, method: &str, body: &B) -> Result<(), String>
+where
+    B: serde::Serialize + zbus::DynamicType,
+{
+    block_on(async {
+        Connection::session().await?.call_method(Some(name), path, Some(interface), method, body).await
+    })
+    .map(drop)
+    .map_err(|e| e.to_string())
 }
 
 /// Lets the user pick the program to open `path` with. `window` is the X11
@@ -75,31 +85,25 @@ fn session() -> Result<zbus::blocking::Connection, String> {
 pub fn open_with(path: &Path, window: Option<u32>) -> Result<(), String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let parent = window.map_or_else(String::new, |id| format!("x11:{id:x}"));
-    let options: HashMap<&str, Value> = HashMap::from([("ask", Value::from(true))]);
-    session()?
-        .call_method(
-            Some(PORTAL),
-            "/org/freedesktop/portal/desktop",
-            Some("org.freedesktop.portal.OpenURI"),
-            "OpenFile",
-            &(parent, Fd::from(&file), options),
-        )
-        .map(drop)
-        .map_err(|e| e.to_string())
+    let options: HashMap<&str, Variant> = HashMap::from([("ask", Variant::from(true))]);
+    call(
+        PORTAL,
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.OpenURI",
+        "OpenFile",
+        &(parent, Fd::from(&file), options),
+    )
 }
 
 /// The file manager's properties dialog for `path`.
 pub fn show_properties(path: &Path) -> Result<(), String> {
-    session()?
-        .call_method(
-            Some(FILE_MANAGER),
-            "/org/freedesktop/FileManager1",
-            Some(FILE_MANAGER),
-            "ShowItemProperties",
-            &(vec![file_uri(path)], ""),
-        )
-        .map(drop)
-        .map_err(|e| e.to_string())
+    call(
+        FILE_MANAGER,
+        "/org/freedesktop/FileManager1",
+        FILE_MANAGER,
+        "ShowItemProperties",
+        &(vec![file_uri(path)], ""),
+    )
 }
 
 /// Moves `path` to the trash.

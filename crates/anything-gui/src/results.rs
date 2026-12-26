@@ -12,7 +12,7 @@ use std::{
 
 use anything_core::{Index, Query, SortKey};
 use gpui::{
-    App, Context, FontWeight, HighlightStyle, IntoElement, ParentElement as _, Styled as _, StyledText,
+    App, Context, FontWeight, HighlightStyle, IntoElement, ParentElement as _, SharedString, Styled as _, StyledText,
     TextRun, WeakEntity, Window, div, px, rems,
 };
 use gpui_component::{
@@ -199,7 +199,7 @@ impl TableDelegate for ResultTable {
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let (title, key, width) = COLUMNS[col_ix];
         let width = self.widths.get(col_ix).copied().unwrap_or(width);
-        let column = Column::new(title, t!(title)).width(px(width));
+        let column = Column::new(title, t!(title)).max_width(px(f32::MAX)).width(px(width));
         let column = match (key == self.sort, self.descending) {
             (true, false) => column.sort(ColumnSort::Ascending),
             (true, true) => column.sort(ColumnSort::Descending),
@@ -273,15 +273,16 @@ impl TableDelegate for ResultTable {
 
 /// Measures text in the size lists and the status bar use (`text_sm`).
 /// Widths are remembered: lists repeat the same folder names over and over,
-/// and shaping text anew for every row in every frame costs whole frames.
+/// and shaping text anew for every row in every frame costs whole frames. The
+/// first frames may still use another font than the rest.
 pub fn text_width(window: &Window) -> impl Fn(&str) -> f32 + '_ {
     thread_local! {
-        static WIDTHS: std::cell::RefCell<HashMap<(String, u32), f32>> = std::cell::RefCell::new(HashMap::new());
+        static WIDTHS: std::cell::RefCell<HashMap<(String, u32, SharedString), f32>> = std::cell::RefCell::new(HashMap::new());
     }
     let size = rems(0.875).to_pixels(window.rem_size());
     let font = window.text_style().font();
     move |text: &str| {
-        let key = (text.to_owned(), f32::from(size).to_bits());
+        let key = (text.to_owned(), f32::from(size).to_bits(), font.family.clone());
         if let Some(width) = WIDTHS.with(|w| w.borrow().get(&key).copied()) {
             return width;
         }

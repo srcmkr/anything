@@ -32,7 +32,13 @@ use crate::{
     x11::X11Window,
 };
 
-struct SettingsWindow(Option<WindowHandle<Root>>);
+#[derive(Clone, Copy)]
+enum SettingsWindow {
+    /// Asked for, but not there yet.
+    Opening,
+    Open(WindowHandle<Root>),
+    Failed,
+}
 
 impl Global for SettingsWindow {}
 
@@ -50,15 +56,19 @@ pub fn placement(cx: &App) -> Option<Geometry> {
 }
 
 pub fn open(cx: &mut App) {
-    if let Some(Some(handle)) = cx.try_global::<SettingsWindow>().map(|w| w.0)
-        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
-    {
-        return;
+    match cx.try_global::<SettingsWindow>().copied() {
+        Some(SettingsWindow::Opening) => return,
+        Some(SettingsWindow::Open(handle))
+            if handle.update(cx, |_, window, _| window.activate_window()).is_ok() =>
+        {
+            return;
+        }
+        _ => {}
     }
     let saved = placement(cx);
     let window_size = saved.map_or(size(px(760.), px(520.)), |g| size(px(g.width.max(560.)), px(g.height.max(360.))));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(window_size, cx)),
+        window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(t!("settings.title").into_owned().into()),
             ..Default::default()
@@ -66,8 +76,9 @@ pub fn open(cx: &mut App) {
         app_id: Some("anything".into()),
         ..Default::default()
     };
-    let handle = cx
-        .open_window(options, |window, cx| {
+    cx.set_global(SettingsWindow::Opening);
+    let window = cx
+        .open_window(options, move |window, cx| {
             settings::apply_theme(window, cx);
             window.observe_window_appearance(settings::apply_theme).detach();
             // Also sets the icon.
@@ -88,9 +99,12 @@ pub fn open(cx: &mut App) {
             });
             let view = cx.new(|cx| SettingsView::new(x11, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
-        })
-        .ok();
-    cx.set_global(SettingsWindow(handle));
+        });
+    cx.spawn(async move |cx| {
+        let window = window.await.map_or(SettingsWindow::Failed, SettingsWindow::Open);
+        cx.update(|cx| cx.set_global(window));
+    })
+    .detach();
 }
 
 /// Notes where the settings window is now. Its position is only known on X11.

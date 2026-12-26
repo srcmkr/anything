@@ -13,4 +13,4 @@ anything-proto = { path = "../anything-proto" }
 anything-update.workspace = true
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"

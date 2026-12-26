@@ -15,4 +15,4 @@ tar = "0.4"
 ureq = "3"
 
 [dev-dependencies]
-minisign = "0.10"
+minisign = "0.11"

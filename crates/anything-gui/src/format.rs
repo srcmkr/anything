@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, ops::Range, sync::OnceLock};
 
-use chrono::{DateTime, Local, TimeZone};
+use jiff::{Timestamp, tz::TimeZone};
 
 use crate::i18n::{self, Lang};
 
@@ -92,7 +92,18 @@ pub fn fit_path(path: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     if keep == 0 {
         return format!("…/{last}");
     }
-    format!("{start}/…/{}", parts[parts.len() - keep..].join("/"))
+    // The parts together can be wider than their sum: fonts space some pairs
+    // of letters differently, above all around the slashes.
+    loop {
+        let fitted = format!("{start}/…/{}", parts[parts.len() - keep..].join("/"));
+        if width(&fitted) <= max {
+            return fitted;
+        }
+        if keep == 1 {
+            return format!("…/{last}");
+        }
+        keep -= 1;
+    }
 }
 
 /// Human readable size like file managers show it.
@@ -122,22 +133,19 @@ fn size_in(bytes: u64, lang: Lang) -> String {
 /// Local date and time: `2026-10-11 14:03`, `11.10.2026 14:03`, … as is usual
 /// for the language.
 pub fn time(secs: i64) -> String {
-    time_in(secs, &Local, i18n::current())
+    time_in(secs, TimeZone::system(), i18n::current())
 }
 
-fn time_in<Tz: TimeZone>(secs: i64, zone: &Tz, lang: Lang) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let Some(utc) = DateTime::from_timestamp(secs, 0) else { return String::new() };
-    let local = utc.with_timezone(zone);
+fn time_in(secs: i64, zone: TimeZone, lang: Lang) -> String {
+    let Ok(utc) = Timestamp::from_second(secs) else { return String::new() };
+    let local = utc.to_zoned_datetime(zone);
     let pattern = match lang {
         Lang::En => "%Y-%m-%d %H:%M",
         Lang::De | Lang::Ru => "%d.%m.%Y %H:%M",
         Lang::Es | Lang::Fr | Lang::PtBr => "%d/%m/%Y %H:%M",
         Lang::ZhCn => "%Y/%m/%d %H:%M",
     };
-    local.format(pattern).to_string()
+    local.strftime(pattern).to_string()
 }
 
 #[cfg(test)]
@@ -145,22 +153,21 @@ where
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, Utc};
 
     #[test]
     fn formats() {
-        assert_eq!(time_in(0, &Utc, Lang::En), "1970-01-01 00:00");
-        assert_eq!(time_in(1_760_140_800, &Utc, Lang::De), "11.10.2025 00:00");
-        let berlin_summer = FixedOffset::east_opt(2 * 3600).unwrap();
-        assert_eq!(time_in(1_760_140_800, &berlin_summer, Lang::De), "11.10.2025 02:00");
+        assert_eq!(time_in(0, TimeZone::UTC, Lang::En), "1970-01-01 00:00");
+        assert_eq!(time_in(1_760_140_800, TimeZone::UTC, Lang::De), "11.10.2025 00:00");
+        let berlin_summer = TimeZone::fixed(jiff::tz::offset(2));
+        assert_eq!(time_in(1_760_140_800, berlin_summer, Lang::De), "11.10.2025 02:00");
         assert_eq!(size_in(512, Lang::De), "512 B");
         assert_eq!(size_in(1536, Lang::En), "1.5 KB");
         assert_eq!(size_in(1536, Lang::De), "1,5 KB");
         assert_eq!(size_in(1536, Lang::Fr), "1,5 Ko");
         assert_eq!(size_in(512, Lang::Ru), "512 Б");
         assert_eq!(size_in(1536, Lang::ZhCn), "1.5 KB");
-        assert_eq!(time_in(1_760_140_800, &Utc, Lang::Fr), "11/10/2025 00:00");
-        assert_eq!(time_in(1_760_140_800, &Utc, Lang::ZhCn), "2025/10/11 00:00");
+        assert_eq!(time_in(1_760_140_800, TimeZone::UTC, Lang::Fr), "11/10/2025 00:00");
+        assert_eq!(time_in(1_760_140_800, TimeZone::UTC, Lang::ZhCn), "2025/10/11 00:00");
     }
 
     #[test]
@@ -176,6 +183,13 @@ mod tests {
         assert_eq!(fit_path(path, 26.0, w), "~/…/Dokumente/Steuer");
         assert_eq!(fit_path(path, 19.0, w), "~/…/Steuer");
         assert_eq!(fit_path("/srv/data/2024/Belege/Steuer", 20.0, w), "/srv/…/Belege/Steuer");
+        // A font that sets letters next to a slash further apart: the sum of
+        // the parts would fit into 22, the whole is wider.
+        let spaced = |s: &str| w(s) + if s.len() > 1 { s.matches('/').count() as f32 } else { 0.0 };
+        assert_eq!(fit_path("/srv/data/2024/Belege/Steuer", 22.0, w), "/srv/…/Belege/Steuer");
+        let fitted = fit_path("/srv/data/2024/Belege/Steuer", 22.0, spaced);
+        assert_eq!(fitted, "/srv/…/Steuer");
+        assert!(spaced(&fitted) <= 22.0);
         // Nothing but the end fits.
         assert_eq!(fit_path(path, 5.0, w), "…/Steuer");
         assert_eq!(fit_path("/srv/Steuer", 3.0, w), "…/Steuer");

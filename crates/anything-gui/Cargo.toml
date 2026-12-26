@@ -16,21 +16,21 @@ anything-core.workspace = true
 anything-update.workspace = true
 anything-proto = { path = "../anything-proto" }
 async-channel = "2"
-chrono = "0.4"
-gpui = { package = "gpui-pre", version = "=0.3.8" }
-gpui-base = "=0.7.1"
-gpui-component = "=0.7.1"
-gpui-kit-assets = "=0.7.1"
+jiff = "1"
+gpui = "=0.3.0"
+gpui-base = "=1.1.0"
+gpui-component = "=1.1.0"
+gpui-kit-assets = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
-md-5 = "0.10"
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["x11", "wayland"] }
-trash = { version = "5", default-features = false }
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
-ksni = { version = "0.3.6", default-features = false, features = ["blocking", "async-io"] }
-x11rb = "0.13"
+md-5 = "0.11"
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
+trash = { version = "5.4", default-features = false, features = ["freedesktop"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+x11rb = "0.14"
 raw-window-handle = "0.6"
-resvg = "0.45"
+resvg = "0.51"
 rust-i18n = "4"
 sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"

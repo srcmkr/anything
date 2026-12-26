@@ -225,7 +225,7 @@ mod tests {
     }
 
     fn signed(data: &[u8], comment: &str) -> (String, String) {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
         let signature = minisign::sign(Some(&pair.pk), &pair.sk, std::io::Cursor::new(data), Some(comment), None).unwrap();
         (pair.pk.to_box().unwrap().to_string(), signature.to_string())
     }

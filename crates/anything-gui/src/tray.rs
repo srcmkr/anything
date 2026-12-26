@@ -47,7 +47,7 @@ impl ksni::Tray for AnythingTray {
         ksni::ToolTip { title: "Anything".into(), ..Default::default() }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         self.events.send_blocking(TrayEvent::Toggle(Instant::now())).ok();
     }
 
@@ -59,7 +59,7 @@ impl ksni::Tray for AnythingTray {
                     label: t!("tray.update", version = version).into(),
                     icon_name: "software-update-available".into(),
                     // The window shows the update with its buttons.
-                    activate: Box::new(|this: &mut Self| {
+                    activate: Box::new(|this: &mut Self, _token| {
                         this.events.send_blocking(TrayEvent::Show(Instant::now())).ok();
                     }),
                     ..Default::default()
@@ -71,7 +71,7 @@ impl ksni::Tray for AnythingTray {
         items.extend([
             StandardItem {
                 label: t!("tray.show").into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _token| {
                     this.events.send_blocking(TrayEvent::Show(Instant::now())).ok();
                 }),
                 ..Default::default()
@@ -80,7 +80,7 @@ impl ksni::Tray for AnythingTray {
             StandardItem {
                 label: t!("tray.settings").into(),
                 icon_name: "preferences-system".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _token| {
                     this.events.send_blocking(TrayEvent::Settings).ok();
                 }),
                 ..Default::default()
@@ -90,7 +90,7 @@ impl ksni::Tray for AnythingTray {
             StandardItem {
                 label: t!("tray.quit").into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _token| {
                     this.events.send_blocking(TrayEvent::Quit).ok();
                 }),
                 ..Default::default()
@@ -100,18 +100,13 @@ impl ksni::Tray for AnythingTray {
         items
     }
 
-    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
         // Keep waiting: at login the tray often starts after us.
-        match reason {
-            ksni::OfflineReason::Error(err) => {
-                eprintln!("anything: tray not available yet, waiting for it: {err}")
-            }
-            _ => eprintln!("anything: tray went away, waiting for it to return"),
-        }
+        eprintln!("anything: tray not available, waiting for it: {reason}");
         true
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         eprintln!("anything: tray available, icon registered");
     }
 }

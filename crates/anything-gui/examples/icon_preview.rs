@@ -4,7 +4,7 @@
 use resvg::{tiny_skia, usvg};
 
 fn render(svg: &[u8], size: u32) -> tiny_skia::Pixmap {
-    let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).expect("valid svg");
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).expect("valid svg");
     let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
     let scale = size as f32 / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());

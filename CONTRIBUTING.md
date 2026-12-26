@@ -11,7 +11,7 @@ file names; paste that into the issue.
 
 ## Building from source
 
-You need [Rust](https://rustup.rs/) 1.90 or newer and a few libraries. On
+You need [Rust](https://rustup.rs/) 1.100 or newer and a few libraries. On
 Debian, Ubuntu and Linux Mint:
 
 ```sh

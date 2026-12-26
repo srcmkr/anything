@@ -5,7 +5,7 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 use gpui::{
     AnyElement, ClickEvent, Context, DispatchPhase, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, ScrollDelta, ScrollStrategy,
-    ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, TextRun,
+    ScrollEvent, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, TextRun,
     UniformListScrollHandle, Window, canvas, div, img, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 use gpui_component::{ActiveTheme as _, Icon, h_flex, menu::ContextMenuExt as _, v_flex};
@@ -176,7 +176,7 @@ pub fn render(view: &SearchView, rows: usize, cx: &mut Context<SearchView>) -> i
                 // list sees the event, so it does not scroll as well.
                 move |_, bounds, window, _| {
                     let this = this.clone();
-                    window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                         if phase != DispatchPhase::Capture || !event.modifiers.control || !bounds.contains(&event.position) {
                             return;
                         }

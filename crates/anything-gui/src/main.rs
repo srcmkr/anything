@@ -130,16 +130,17 @@ fn main() {
                 .window
                 .map_or(size(px(1100.), px(680.)), |g| size(px(g.width.max(480.)), px(g.height.max(320.))));
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(window_size, cx)),
+                window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
                 titlebar: Some(TitlebarOptions { title: Some("Anything".into()), ..Default::default() }),
                 app_id: Some("anything".into()),
                 show: show_at_start,
                 focus: show_at_start,
                 ..Default::default()
             };
-            let mut search_view = None;
+            let search_view = Rc::new(RefCell::new(None));
+            let opened = search_view.clone();
             let window = cx
-                .open_window(options, |window, cx| {
+                .open_window(options, move |window, cx| {
                     settings::apply_theme(window, cx);
                     let view = cx.new(|cx| SearchView::new(source, bench, show_at_start, ui, window, cx));
                     window
@@ -153,17 +154,18 @@ fn main() {
                             false
                         }
                     });
-                    search_view = Some(view.clone());
+                    *opened.borrow_mut() = Some(view.clone());
                     cx.new(|cx| Root::new(view, window, cx))
-                })
-                .expect("failed to open the window");
-            let view = search_view.unwrap();
+                });
             // Development aid for screenshots: open the settings right away.
-            if std::env::var_os("ANYTHING_SETTINGS").is_some() {
-                settings_window::open(cx);
-            }
+            let open_settings = std::env::var_os("ANYTHING_SETTINGS").is_some();
 
             cx.spawn(async move |cx| {
+                let window = window.await.expect("failed to open the window");
+                let view = search_view.take().expect("opening the window made the view");
+                if open_settings {
+                    cx.update(settings_window::open);
+                }
                 while let Ok(event) = received.recv().await {
                     match event {
                         TrayEvent::Quit => {

@@ -10,7 +10,7 @@ pub const SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
 
 /// Straight (not premultiplied) RGBA pixels, row by row.
 pub fn rgba(size: u32) -> Vec<[u8; 4]> {
-    let tree = usvg::Tree::from_data(SVG, &usvg::Options::default()).expect("bundled icon is valid");
+    let tree = usvg::Tree::from_data(SVG, &usvg::Options::default(), &usvg::Resolvers::default()).expect("bundled icon is valid");
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("icon size is not zero");
     let scale = size as f32 / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());

@@ -1,6 +1,6 @@
 _version: 2
-# Texts of gpui-component, which itself ships only English, Chinese and
-# Italian. Handed to it under the namespace "ui" in main.rs.
+# Texts of gpui-component, which itself does not ship all of our languages
+# (German is missing). Handed to it under the namespace "ui" in main.rs.
 ui.Settings.search_placeholder:
   en: "Search…"
   de: "Suchen…"

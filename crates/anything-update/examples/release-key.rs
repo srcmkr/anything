@@ -12,7 +12,9 @@ use std::{fs, io::Write as _, os::unix::fs::OpenOptionsExt as _, path::Path};
 fn main() {
     let secret_path = std::env::args().nth(1).expect("usage: release-key SECRET_KEY_FILE");
     let public_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/minisign.pub");
-    let pair = minisign::KeyPair::generate_unencrypted_keypair().expect("key pair");
+    // Not the default of newer minisign versions: installed copies of Anything
+    // check releases with a minisign that knows only Ed25519.
+    let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).expect("key pair");
     let secret = pair.sk.to_box(Some("Anything release key")).expect("secret key").to_string();
     let mut file = fs::OpenOptions::new()
         .write(true)
