@@ -4,7 +4,7 @@
 use std::{
     cell::Cell,
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -52,9 +52,25 @@ impl RowInfo {
     }
 }
 
+/// A rename done here that the service may not know about yet: the old path
+/// and the new name.
+pub type Rename = (PathBuf, String);
+
+/// Shows a row from the service under its new name if it still has the old
+/// one. Something else may have the old name by now; that stays as it is.
+pub fn apply_renames(row: &mut RowInfo, renames: &[Rename]) {
+    for (old, name) in renames {
+        let gone = || std::fs::symlink_metadata(old).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if row.path() == *old && gone() {
+            row.name.clone_from(name);
+        }
+    }
+}
+
 pub enum Hits {
-    /// Ids in an index held by this process.
-    Local { index: Arc<Index>, ids: Vec<u32> },
+    /// Ids in an index held by this process. `renamed` are new names that
+    /// the index does not know about yet.
+    Local { index: Arc<Index>, ids: Vec<u32>, renamed: HashMap<u32, String> },
     /// Held by the service; rows arrive in blocks as they are needed, by
     /// the service's positions. `skipped` are positions of entries removed
     /// here that the service may not know about yet (sorted).
@@ -116,8 +132,8 @@ impl Hits {
     /// The row at `position`, if known (remote rows may still be on their way).
     pub fn row(&self, position: usize) -> Option<RowInfo> {
         match self {
-            Hits::Local { index, ids } => ids.get(position).map(|&id| RowInfo {
-                name: index.name(id).into_owned(),
+            Hits::Local { index, ids, renamed } => ids.get(position).map(|&id| RowInfo {
+                name: renamed.get(&id).cloned().unwrap_or_else(|| index.name(id).into_owned()),
                 dir: index.dir_path(id),
                 is_dir: index.is_dir(id),
                 size: index.size(id),
@@ -129,8 +145,47 @@ impl Hits {
 
     pub fn path(&self, position: usize) -> Option<PathBuf> {
         match self {
-            Hits::Local { index, ids } => ids.get(position).map(|&id| anything_core::name::to_path(&index.path(id))),
+            Hits::Local { index, ids, renamed } => ids.get(position).map(|&id| {
+                let path = anything_core::name::to_path(&index.path(id));
+                match renamed.get(&id) {
+                    Some(name) => path.with_file_name(anything_core::name::to_os(name)),
+                    None => path,
+                }
+            }),
             Hits::Remote { rows, skipped, .. } => rows.get(&service_position(skipped, position)).map(RowInfo::path),
+        }
+    }
+
+    /// Shows the entry at `position` under a new name.
+    pub fn rename(&mut self, position: usize, name: String) {
+        match self {
+            Hits::Local { ids, renamed, .. } => {
+                if let Some(&id) = ids.get(position) {
+                    renamed.insert(id, name);
+                }
+            }
+            Hits::Remote { rows, skipped, .. } => {
+                if let Some(row) = rows.get_mut(&service_position(skipped, position)) {
+                    row.name = name;
+                }
+            }
+        }
+    }
+
+    /// Where `path` is among the hits, as far as their rows are here.
+    pub fn find(&self, path: &Path) -> Option<usize> {
+        let name = path.file_name()?;
+        match self {
+            // Comparing names first keeps this fast for millions of hits.
+            Hits::Local { index, ids, renamed } => (0..ids.len()).find(|&position| {
+                let id = ids[position];
+                (renamed.contains_key(&id) || anything_core::name::to_os(&index.name(id)) == name)
+                    && self.path(position).is_some_and(|p| p == path)
+            }),
+            Hits::Remote { rows, skipped, .. } => rows
+                .iter()
+                .find(|(at, row)| skipped.binary_search(at).is_err() && row.path() == path)
+                .map(|(at, _)| at - skipped.partition_point(|gone| gone < at)),
         }
     }
 

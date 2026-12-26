@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use std::{collections::HashSet, path::PathBuf, sync::{Mutex, atomic::Ordering}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Mutex, atomic::Ordering}};
 
 use anything_core::{Index, Query, Scope, SortKey, scan};
 use anything_proto::{Client, Request, Response, Sort};
@@ -31,13 +31,13 @@ use rust_i18n::t;
 
 use crate::{
     actions::{
-        self, CopyFile, CopyFolder, CopyName, CopyPath, DeleteItem, Do, OpenItem, OpenWith, RevealItem,
+        self, CopyFile, CopyFolder, CopyName, CopyPath, DeleteItem, Do, OpenItem, OpenWith, RenameItem, RevealItem,
         ShowProperties, TrashItem,
     },
     state::{Geometry, UiState},
     bench::{Action, Bench},
     grid::{self, GridState},
-    results::{BLOCK, Hits, ResultTable, RowInfo},
+    results::{BLOCK, Hits, Rename, ResultTable, RowInfo, apply_renames},
     thumbs::Thumbnails,
     settings::{self, AppSettings},
     source::{RescanRequest, Source, Status, scope_tag},
@@ -114,6 +114,13 @@ pub struct SearchView {
     /// Entries removed from the results (trash, delete) that the index of
     /// this process still has, until it is replaced.
     removed: Option<(Arc<Index>, HashSet<u32>)>,
+    /// The same for new names.
+    renamed: Option<(Arc<Index>, HashMap<u32, String>)>,
+    /// The latest renames, for rows from the service.
+    renames: Vec<Rename>,
+    /// The entry renamed last. While it is selected, the selection moves
+    /// along when the new name changes its place in the results.
+    follow: Option<PathBuf>,
     visible: bool,
     /// Set when the window is asked to appear; cleared by the next paint.
     shown_at: Rc<Cell<Option<Instant>>>,
@@ -136,9 +143,9 @@ impl SearchView {
         match &source {
             Source::Demo(full) => {
                 let ids = full.search(&Query::parse(""), results.sort, results.descending);
-                results.hits = Hits::Local { index: full.clone(), ids };
+                results.hits = Hits::Local { index: full.clone(), ids, renamed: HashMap::new() };
             }
-            Source::Disk => results.hits = Hits::Local { index: Arc::new(Index::empty()), ids: Vec::new() },
+            Source::Disk => results.hits = Hits::Local { index: Arc::new(Index::empty()), ids: Vec::new(), renamed: HashMap::new() },
             Source::Service { .. } => {}
         }
         let table = cx.new(|cx| {
@@ -225,6 +232,9 @@ impl SearchView {
             x11,
             persist: bench.is_none(),
             removed: None,
+            renamed: None,
+            renames: Vec::new(),
+            follow: None,
             visible,
             shown_at: Rc::new(Cell::new(None)),
             bench,
@@ -321,7 +331,7 @@ impl SearchView {
         self.fetching.clear();
         self.service_generation = None;
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().hits = Hits::Local { index: Arc::new(Index::empty()), ids: Vec::new() };
+            table.delegate_mut().hits = Hits::Local { index: Arc::new(Index::empty()), ids: Vec::new(), renamed: HashMap::new() };
             cx.notify();
         });
         crate::source::set_using_service(false, cx);
@@ -535,27 +545,42 @@ impl SearchView {
             (Some(index), Some((known, ids))) if Arc::ptr_eq(index, known) => ids.clone(),
             _ => HashSet::new(),
         };
+        let renamed = match (&local, &self.renamed) {
+            (Some(index), Some((known, names))) if Arc::ptr_eq(index, known) => names.clone(),
+            _ => HashMap::new(),
+        };
+        let renames = self.renames.clone();
+        let follow = self.follow.clone().filter(|_| keep_position).and_then(|path| {
+            let position = self.selected(cx)?;
+            (self.results(cx).hits.path(position)? == path).then_some((path, position))
+        });
         let service = match &self.source {
             Source::Service { client, .. } => Some(client.clone()),
             _ => None,
         };
         self.search_task = cx.spawn(async move |this, cx| {
-            let (query, hits, elapsed, text, searched) = cx
+            let (query, hits, elapsed, text, searched, followed) = cx
                 .background_spawn(async move {
                     let start = Instant::now();
                     let query = Query::parse(&text);
                     let (hits, searched) = match (service, local) {
-                        (Some(client), _) => (remote_search(&client, &text, sort, descending, include, exclude), None),
+                        (Some(client), _) => {
+                            let near = follow.as_ref().map(|(_, position)| *position);
+                            (remote_search(&client, &text, sort, descending, include, exclude, &renames, near), None)
+                        }
                         (None, Some(index)) => {
                             let mut ids = index.search(&query, sort, descending);
                             if !hidden.is_empty() {
                                 ids.retain(|id| !hidden.contains(id));
                             }
-                            (Some(Hits::Local { index: index.clone(), ids }), Some(index))
+                            (Some(Hits::Local { index: index.clone(), ids, renamed }), Some(index))
                         }
                         (None, None) => (None, None),
                     };
-                    (query, hits, start.elapsed(), text, searched)
+                    let elapsed = start.elapsed();
+                    let followed = follow
+                        .and_then(|(path, from)| Some((from, hits.as_ref()?.find(&path))));
+                    (query, hits, elapsed, text, searched, followed)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -578,6 +603,8 @@ impl SearchView {
                 }
                 this.fetching.clear();
                 let count = hits.len();
+                // Unless something else was selected in the meantime.
+                let followed = followed.filter(|(from, _)| this.selected(cx) == Some(*from));
                 this.table.update(cx, |table, cx| {
                     let results = table.delegate_mut();
                     results.hits = hits;
@@ -597,6 +624,11 @@ impl SearchView {
                 } else if this.grid.selected.is_some_and(|i| i >= count) {
                     this.grid.selected = None;
                 }
+                if let Some((from, to)) = followed
+                    && to != Some(from)
+                {
+                    this.select(to, cx);
+                }
                 // Development aid: jump to a row once, e.g. to test fetching.
                 if let Some(row) = std::env::var("ANYTHING_SCROLL_TO").ok().and_then(|r| r.parse::<usize>().ok())
                     && count > row && !this.scrolled_once
@@ -612,6 +644,29 @@ impl SearchView {
             })
             .ok();
         });
+    }
+
+    fn selected(&self, cx: &App) -> Option<usize> {
+        match self.mode {
+            ViewMode::Grid => self.grid.selected,
+            ViewMode::List => self.table.read(cx).selected_row(),
+        }
+    }
+
+    /// Selects a result and scrolls to it, or clears the selection.
+    fn select(&mut self, position: Option<usize>, cx: &mut Context<Self>) {
+        match (self.mode, position) {
+            (ViewMode::Grid, Some(position)) => self.grid.select(position),
+            (ViewMode::Grid, None) => self.grid.selected = None,
+            (ViewMode::List, _) => self.table.update(cx, |table, cx| match position {
+                Some(position) => {
+                    table.set_selected_row(position, cx);
+                    table.scroll_to_row(position, cx);
+                }
+                None => table.clear_selection(cx),
+            }),
+        }
+        cx.notify();
     }
 
     /// The result an action applies to: the right-clicked or selected one.
@@ -733,7 +788,7 @@ impl SearchView {
             self.table.update(cx, |table, cx| {
                 let hits = &mut table.delegate_mut().hits;
                 match hits {
-                    Hits::Local { index, ids } if position < ids.len() => {
+                    Hits::Local { index, ids, .. } if position < ids.len() => {
                         forgotten = Some((index.clone(), ids.remove(position)));
                     }
                     // The service follows within seconds; until then the
@@ -751,6 +806,61 @@ impl SearchView {
                     removed => *removed = Some((index, HashSet::from([id]))),
                 }
             }
+        }
+        self.reconcile(cx);
+        cx.notify();
+    }
+
+    /// Asks for a new name for the result at `position`.
+    fn rename(&mut self, position: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(position) = position else { return };
+        let hits = &self.results(cx).hits;
+        let (Some(row), Some(path)) = (hits.row(position), hits.path(position)) else { return };
+        if !crate::demo::may_open(&path) {
+            window.push_notification(Notification::info(path.display().to_string()).title(t!("note.demo_only")), cx);
+            return;
+        }
+        // Closing the dialog returns to the results, also after a right click.
+        match self.mode {
+            ViewMode::List => {
+                self.table.update(cx, |table, cx| table.set_selected_row(position, cx));
+                self.table.focus_handle(cx).focus(window, cx);
+            }
+            ViewMode::Grid => self.grid.focus.focus(window, cx),
+        }
+        let view = cx.entity().downgrade();
+        crate::rename::ask(path, row.name, row.is_dir, window, cx, move |old, name, cx| {
+            view.update(cx, |view, cx| view.renamed(position, old, name, cx)).ok();
+        });
+    }
+
+    /// Shows a renamed entry under its new name right away; the index
+    /// catches up as in [`Self::forget`].
+    fn renamed(&mut self, position: usize, old: &std::path::Path, name: String, cx: &mut Context<Self>) {
+        const KEPT: usize = 32;
+        self.follow = Some(old.with_file_name(anything_core::name::to_os(&name)));
+        self.renames.push((old.to_owned(), name.clone()));
+        if self.renames.len() > KEPT {
+            self.renames.remove(0);
+        }
+        let still_there = self.results(cx).hits.path(position).is_some_and(|p| p == old);
+        if still_there {
+            if let Hits::Local { index, ids, .. } = &self.results(cx).hits {
+                let (index, id) = (index.clone(), ids[position]);
+                match &mut self.renamed {
+                    Some((known, names)) if Arc::ptr_eq(known, &index) => {
+                        names.insert(id, name.clone());
+                    }
+                    renamed => *renamed = Some((index, HashMap::from([(id, name.clone())]))),
+                }
+            }
+            self.table.update(cx, |table, cx| {
+                table.delegate_mut().hits.rename(position, name);
+                table.refresh(cx);
+            });
+        } else {
+            // The results changed while the dialog was open.
+            self.search_again(true, cx);
         }
         self.reconcile(cx);
         cx.notify();
@@ -783,10 +893,10 @@ impl SearchView {
                 continue;
             }
             self.fetching.insert(block);
-            let (client, generation) = (client.clone(), self.generation);
+            let (client, generation, renames) = (client.clone(), self.generation, self.renames.clone());
             cx.spawn(async move |this, cx| {
                 let rows = cx
-                    .background_spawn(async move { remote_rows(&client, start, BLOCK) })
+                    .background_spawn(async move { remote_rows(&client, start, BLOCK, &renames) })
                     .await;
                 this.update(cx, |this, cx| {
                     if this.generation != generation {
@@ -912,6 +1022,10 @@ impl SearchView {
 
     fn on_properties(&mut self, _: &ShowProperties, window: &mut Window, cx: &mut Context<Self>) {
         self.run_on(Do::Properties, self.target(cx), window, cx);
+    }
+
+    fn on_rename(&mut self, _: &RenameItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename(self.target(cx), window, cx);
     }
 
     fn on_trash(&mut self, _: &TrashItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -1240,6 +1354,7 @@ impl Render for SearchView {
             .on_action(cx.listener(Self::on_copy_folder))
             .on_action(cx.listener(Self::on_copy_file))
             .on_action(cx.listener(Self::on_properties))
+            .on_action(cx.listener(Self::on_rename))
             .on_action(cx.listener(Self::on_trash))
             .on_action(cx.listener(Self::on_delete))
             .when_some(update_bar(cx), |this, bar| this.child(bar))
@@ -1344,12 +1459,15 @@ fn proto_sort(key: SortKey) -> Sort {
     }
 }
 
-fn to_row(row: anything_proto::Row) -> RowInfo {
-    RowInfo { name: row.name, dir: row.dir, is_dir: row.is_dir, size: row.size, modified: row.modified }
+fn to_row(row: anything_proto::Row, renames: &[Rename]) -> RowInfo {
+    let mut row = RowInfo { name: row.name, dir: row.dir, is_dir: row.is_dir, size: row.size, modified: row.modified };
+    apply_renames(&mut row, renames);
+    row
 }
 
-/// Searches in the service and fetches the first block of rows. `None` if
-/// the service does not answer.
+/// Searches in the service and fetches the first block of rows, and the one
+/// around `near`. `None` if the service does not answer.
+#[allow(clippy::too_many_arguments)]
 fn remote_search(
     client: &Mutex<Option<Client>>,
     text: &str,
@@ -1357,6 +1475,8 @@ fn remote_search(
     descending: bool,
     include: Vec<String>,
     exclude: Vec<String>,
+    renames: &[Rename],
+    near: Option<usize>,
 ) -> Option<Hits> {
     let mut guard = client.lock().unwrap();
     let c = guard.as_mut()?;
@@ -1369,18 +1489,26 @@ fn remote_search(
         }
     };
     let mut rows = std::collections::HashMap::new();
-    if total > 0
-        && let Ok(Response::Rows { start, rows: first }) = c.ask(&Request::Rows { start: 0, count: BLOCK as u32 })
-    {
-        rows.extend(first.into_iter().enumerate().map(|(i, row)| (start as usize + i, to_row(row))));
+    let near = near.map(|position| position / BLOCK * BLOCK).filter(|&start| start > 0);
+    for start in std::iter::once(0).chain(near).filter(|&start| start < total) {
+        if let Ok(Response::Rows { start, rows: block }) =
+            c.ask(&Request::Rows { start: start as u32, count: BLOCK as u32 })
+        {
+            rows.extend(block.into_iter().enumerate().map(|(i, row)| (start as usize + i, to_row(row, renames))));
+        }
     }
     Some(Hits::Remote { total, rows, skipped: Vec::new() })
 }
 
-fn remote_rows(client: &Mutex<Option<Client>>, start: usize, count: usize) -> Option<Vec<RowInfo>> {
+fn remote_rows(
+    client: &Mutex<Option<Client>>,
+    start: usize,
+    count: usize,
+    renames: &[Rename],
+) -> Option<Vec<RowInfo>> {
     let mut guard = client.lock().unwrap();
     match guard.as_mut()?.ask(&Request::Rows { start: start as u32, count: count as u32 }) {
-        Ok(Response::Rows { rows, .. }) => Some(rows.into_iter().map(to_row).collect()),
+        Ok(Response::Rows { rows, .. }) => Some(rows.into_iter().map(|row| to_row(row, renames)).collect()),
         _ => None,
     }
 }

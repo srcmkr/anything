@@ -37,8 +37,8 @@ make it executable and start it.
   local disks once for everybody, and each user sees only what they could
   open themselves.
 - **A grid with previews** of pictures, videos and PDFs.
-- **Act on what you find**: open, open with, show in folder, copy, move to the
-  trash with undo, properties.
+- **Act on what you find**: open, open with, show in folder, copy, rename, move
+  to the trash with undo, properties.
 
 <table>
   <tr>
@@ -78,8 +78,8 @@ Terms are separated by spaces and must all match; case does not matter.
 | `rechnung *.pdf` | names matching both terms |
 
 <kbd>↓</kbd> moves into the results, <kbd>Enter</kbd> opens,
-<kbd>Ctrl</kbd>+<kbd>Enter</kbd> shows the folder, <kbd>Del</kbd> moves to the
-trash, <kbd>Ctrl</kbd>+<kbd>2</kbd> switches to the grid,
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd> shows the folder, <kbd>F2</kbd> renames,
+<kbd>Del</kbd> moves to the trash, <kbd>Ctrl</kbd>+<kbd>2</kbd> switches to the grid,
 <kbd>Ctrl</kbd>+<kbd>,</kbd> opens the settings. Right-click a result for
 everything else. There is also a command line client: `any rechnung '*.pdf'`.
 

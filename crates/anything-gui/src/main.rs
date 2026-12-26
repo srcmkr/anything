@@ -14,6 +14,7 @@ mod i18n;
 mod icon;
 mod instance;
 mod settings;
+mod rename;
 mod results;
 mod service;
 mod settings_window;

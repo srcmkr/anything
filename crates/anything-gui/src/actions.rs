@@ -1,6 +1,6 @@
 //! What can be done with a result: open it (with a chosen program), show it
-//! in its folder, copy it or parts of its path, move it to the trash or
-//! delete it, show its properties. Bound to keys inside the result list or
+//! in its folder, copy it or parts of its path, rename it, move it to the
+//! trash or delete it, show its properties. Bound to keys inside the result list or
 //! grid, and offered in the context menu.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use crate::{demo, desktop};
 
 actions!(
     anything,
-    [OpenItem, OpenWith, RevealItem, CopyPath, CopyName, CopyFolder, CopyFile, TrashItem, DeleteItem, ShowProperties]
+    [OpenItem, OpenWith, RevealItem, CopyPath, CopyName, CopyFolder, CopyFile, RenameItem, TrashItem, DeleteItem, ShowProperties]
 );
 
 /// Key context of the result list and grid.
@@ -30,6 +30,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", RevealItem, Some(RESULTS)),
         KeyBinding::new("ctrl-c", CopyPath, Some(RESULTS)),
         KeyBinding::new("ctrl-shift-c", CopyName, Some(RESULTS)),
+        KeyBinding::new("f2", RenameItem, Some(RESULTS)),
         KeyBinding::new("delete", TrashItem, Some(RESULTS)),
         KeyBinding::new("shift-delete", DeleteItem, Some(RESULTS)),
         KeyBinding::new("alt-enter", ShowProperties, Some(RESULTS)),
@@ -58,6 +59,7 @@ pub fn menu(menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
         .menu(t!("menu.reveal"), Box::new(RevealItem))
         .separator()
         .item(PopupMenuItem::submenu(t!("menu.copy"), copy))
+        .menu(t!("menu.rename"), Box::new(RenameItem))
         .separator();
     let menu = if window.modifiers().shift {
         menu.menu(t!("menu.delete"), Box::new(DeleteItem))

@@ -33,6 +33,9 @@ UTF-8 are indexed and opened correctly.
 follows. Deleting for good always asks first, and says so when a whole folder
 goes. A link is removed itself, never what it points to.
 
+Renaming never replaces another file: if the name is taken, nothing happens
+and the dialog says so.
+
 ## The service does one thing
 
 `anythingd` runs as root, locked down by systemd: it may read every folder but

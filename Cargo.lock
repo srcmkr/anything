@@ -227,6 +227,7 @@ dependencies = [
  "raw-window-handle",
  "resvg 0.51.0",
  "rust-i18n",
+ "rustix",
  "serde",
  "sys-locale",
  "toml 1.2.3+spec-1.1.0",

@@ -1,12 +1,13 @@
 //! What the desktop does with a file: choosing a program to open it with
 //! (xdg-desktop-portal), the file manager's properties dialog
-//! (`org.freedesktop.FileManager1`), the trash (freedesktop trash spec) and
-//! deleting. All of it blocks; call it off the UI thread.
+//! (`org.freedesktop.FileManager1`), renaming, the trash (freedesktop trash
+//! spec) and deleting. All of it blocks; call it off the UI thread.
 
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
     sync::OnceLock,
 };
 
@@ -133,9 +134,86 @@ pub fn delete(path: &Path) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
+/// Why something could not be renamed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RenameError {
+    /// Not a possible file name: empty, `.`, `..`, or with a `/`.
+    Invalid,
+    /// The folder already has something of that name.
+    Taken,
+    Other(String),
+}
+
+/// Gives `path` another name in the same folder and returns the new path.
+/// Never replaces anything that is already there.
+pub fn rename(path: &Path, name: &OsStr) -> Result<PathBuf, RenameError> {
+    use rustix::{fs::{CWD, RenameFlags, renameat_with}, io::Errno};
+    use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
+
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.iter().any(|b| matches!(b, b'/' | 0)) {
+        return Err(RenameError::Invalid);
+    }
+    let other = |e: std::io::Error| RenameError::Other(e.to_string());
+    let new = path.with_file_name(name);
+    match renameat_with(CWD, path, CWD, &new, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(new),
+        Err(Errno::EXIST) => {
+            // On a file system that ignores case (USB sticks), "a" is in the
+            // way of "A" although it is the same file.
+            let same = |a: &std::fs::Metadata, b: &std::fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
+            let only_case = path.file_name().is_some_and(|old| {
+                old.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+            });
+            match (std::fs::symlink_metadata(path), std::fs::symlink_metadata(&new)) {
+                (Ok(a), Ok(b)) if only_case && same(&a, &b) && (a.is_dir() || a.nlink() == 1) => {
+                    std::fs::rename(path, &new).map(|()| new).map_err(other)
+                }
+                _ => Err(RenameError::Taken),
+            }
+        }
+        // Some network file systems cannot rule out replacing by themselves.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => match std::fs::symlink_metadata(&new) {
+            Ok(_) => Err(RenameError::Taken),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(path, &new).map(|()| new).map_err(other)
+            }
+            Err(e) => Err(other(e)),
+        },
+        Err(e) => Err(other(e.into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_without_replacing() {
+        let dir = std::env::temp_dir().join(format!("anything-rename-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder/inner")).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("broken")).unwrap();
+
+        assert_eq!(rename(&a, OsStr::new("b.txt")), Err(RenameError::Taken));
+        assert_eq!(rename(&a, OsStr::new("broken")), Err(RenameError::Taken));
+        assert_eq!(rename(&a, OsStr::new("folder")), Err(RenameError::Taken));
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        for name in ["", ".", "..", "folder/a.txt", "/tmp/a.txt", "a\0b"] {
+            assert_eq!(rename(&a, OsStr::new(name)), Err(RenameError::Invalid), "{name:?}");
+        }
+        assert_eq!(std::fs::read(&a).unwrap(), b"a");
+
+        assert_eq!(rename(&a, OsStr::new("Größe 1.txt")), Ok(dir.join("Größe 1.txt")));
+        assert_eq!(rename(&dir.join("folder"), OsStr::new("Folder")), Ok(dir.join("Folder")));
+        assert!(!a.exists() && dir.join("Folder/inner").is_dir());
+        // A link is renamed itself.
+        assert_eq!(rename(&dir.join("broken"), OsStr::new("link")), Ok(dir.join("link")));
+        assert!(matches!(rename(&a, OsStr::new("c")), Err(RenameError::Other(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn deletes_links_not_their_target() {
