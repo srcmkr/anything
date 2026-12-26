@@ -17,7 +17,11 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
+
+/// How often to look for encrypted home folders that were mounted since.
+const HOMES_EVERY: Duration = Duration::from_secs(2);
 
 /// What the watcher found since it was last asked.
 #[derive(Default)]
@@ -27,7 +31,8 @@ pub struct Changes {
     pub folders: Mutex<HashMap<PathBuf, Option<HashSet<String>>>>,
     /// Files that were only written: read just them, not their folders.
     pub files: Mutex<HashSet<PathBuf>>,
-    /// The kernel dropped events: everything has to be checked.
+    /// The kernel dropped events, or a home folder was mounted: everything
+    /// has to be checked.
     pub overflow: AtomicBool,
 }
 
@@ -144,20 +149,36 @@ pub fn start(changes: Arc<Changes>) -> io::Result<usize> {
     let count = mounts.len();
     std::thread::Builder::new()
         .name("watch".into())
-        .spawn(move || {
-            let crypt = crate::crypt::Crypt::here();
-            if crypt.count() > 0 {
-                log!("anythingd: following {} encrypted home folder(s) through their encrypted side", crypt.count());
-            }
-            read_events(fan, mounts, crypt, changes)
-        })?;
+        .spawn(move || read_events(fan, mounts, changes))?;
     Ok(count)
 }
 
-fn read_events(fan: OwnedFd, mounts: HashMap<Fsid, OwnedFd>, mut crypt: crate::crypt::Crypt, changes: Arc<Changes>) {
+/// Waits for events, at most for `timeout`. Errors count as events: reading
+/// then tells what is wrong.
+fn wait(fan: &OwnedFd, timeout: Duration) -> bool {
+    let mut poll = libc::pollfd { fd: fan.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as libc::c_int) != 0 }
+}
+
+fn read_events(fan: OwnedFd, mounts: HashMap<Fsid, OwnedFd>, changes: Arc<Changes>) {
+    let mut crypt = crate::crypt::Crypt::default();
+    let mut homes_checked: Option<Instant> = None;
     let mut buffer = vec![0u8; 256 * 1024];
     let meta_len = std::mem::size_of::<libc::fanotify_event_metadata>();
     loop {
+        if homes_checked.is_none_or(|at| at.elapsed() >= HOMES_EVERY) {
+            // Events meanwhile wait in the kernel.
+            let new = crypt.refresh();
+            if new > 0 {
+                log!("anythingd: following {new} encrypted home folder(s) through their encrypted side");
+                // What changed there before is not known.
+                changes.overflow.store(true, Ordering::Relaxed);
+            }
+            homes_checked = Some(Instant::now());
+        }
+        if !wait(&fan, HOMES_EVERY) {
+            continue;
+        }
         let read = unsafe { libc::read(fan.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
         if read < 0 {
             if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {

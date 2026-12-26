@@ -197,7 +197,6 @@ fn keep_index(shared: Arc<Shared>, database: PathBuf, config: Config, socket: Pa
     let scope = Scope::new(&config.include, &exclude);
     let tag = scope_tag(&config.include, &exclude);
     let snapshot = database.join("index.bin");
-    let skip = scan::foreign_mounts_here();
 
     // Watch before loading, so nothing that happens meanwhile is missed.
     let changes = Arc::new(watch::Changes::default());
@@ -225,7 +224,7 @@ fn keep_index(shared: Arc<Shared>, database: PathBuf, config: Config, socket: Pa
                 log!("anythingd: not using the snapshot: {err}");
             }
             *shared.state.lock().unwrap() = State::Scanning;
-            let (index, stats) = scan::scan(&scope, &skip, &shared.progress);
+            let (index, stats) = scan::scan(&scope, &scan::foreign_mounts_here(), &shared.progress);
             log!(
                 "anythingd: scanned {} entries in {:.1?} ({} folders unreadable)",
                 stats.entries, stats.duration, stats.unreadable
@@ -264,7 +263,7 @@ fn keep_index(shared: Arc<Shared>, database: PathBuf, config: Config, socket: Pa
             changes.take_files();
             let (rebuilt, stats) = {
                 let index = shared.index.read().unwrap();
-                scan::reconcile(&index, &scope, &skip, &scan::Progress::default())
+                scan::reconcile(&index, &scope, &scan::foreign_mounts_here(), &scan::Progress::default())
             };
             if let Some(rebuilt) = rebuilt {
                 busy += stats.duration;
@@ -305,7 +304,7 @@ fn keep_index(shared: Arc<Shared>, database: PathBuf, config: Config, socket: Pa
                         }
                     }
                     if !dirty.is_empty() {
-                        patch.merge(update::plan_named(&index, &scope, &skip, &dirty));
+                        patch.merge(update::plan_named(&index, &scope, &scan::foreign_mounts_here(), &dirty));
                     }
                     patch
                 };

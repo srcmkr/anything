@@ -62,17 +62,29 @@ fn folder_ino(path: &Path) -> Option<u64> {
 }
 
 impl Crypt {
-    /// Finds the encrypted home folders on this machine and reads their
-    /// folders (about a second for a quarter of a million).
-    pub fn here() -> Self {
-        let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else { return Self::default() };
-        let mut crypt = Self::default();
-        for (lower, upper) in anything_core::scan::ecryptfs_mounts(&text) {
-            if let Ok(lower) = std::fs::canonicalize(&lower) {
-                crypt.add(lower, PathBuf::from(upper));
+    /// Follows the encrypted home folders mounted right now: a home comes
+    /// when its user logs in, mostly long after the service started, and
+    /// goes when they log out. Reads the folders of new ones (about a second
+    /// for a quarter of a million) and returns how many there were.
+    pub fn refresh(&mut self) -> usize {
+        let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else { return 0 };
+        let mounted = anything_core::scan::ecryptfs_mounts(&text)
+            .into_iter()
+            .filter_map(|(lower, upper)| Some((std::fs::canonicalize(lower).ok()?, PathBuf::from(upper))))
+            .collect();
+        self.follow(mounted)
+    }
+
+    /// Follows exactly the homes `mounted` (encrypted, readable folder).
+    fn follow(&mut self, mounted: Vec<(PathBuf, PathBuf)>) -> usize {
+        self.homes.retain(|h| mounted.iter().any(|(lower, upper)| *lower == h.lower && *upper == h.upper));
+        let before = self.homes.len();
+        for (lower, upper) in mounted {
+            if !self.homes.iter().any(|h| h.lower == lower && h.upper == upper) {
+                self.add(lower, upper);
             }
         }
-        crypt
+        self.homes.len() - before
     }
 
     fn add(&mut self, lower: PathBuf, upper: PathBuf) {
@@ -101,10 +113,6 @@ impl Crypt {
         }
         self.names.insert(folder, (std::time::Instant::now(), names));
         found
-    }
-
-    pub fn count(&self) -> usize {
-        self.homes.len()
     }
 
     /// Whether `path` lies on the encrypted side of a home folder.
@@ -140,6 +148,32 @@ impl Crypt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_homes_as_they_come_and_go() {
+        let root = std::env::temp_dir().join(format!("anythingd-homes-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join("docs")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+        let docs = a.join("docs");
+
+        // Started before anyone logged in.
+        let mut crypt = Crypt::default();
+        assert_eq!(crypt.follow(Vec::new()), 0);
+        assert!(!crypt.is_encrypted_side(&docs));
+        // Logged in: followed from now on, and only announced once.
+        let home = |p: &PathBuf| (p.clone(), p.clone());
+        assert_eq!(crypt.follow(vec![home(&a)]), 1);
+        assert_eq!(crypt.readable(&docs, ino(&docs)), Some(docs.clone()));
+        assert_eq!(crypt.follow(vec![home(&a)]), 0);
+        // One leaves as another comes.
+        assert_eq!(crypt.follow(vec![home(&b)]), 1);
+        assert!(!crypt.is_encrypted_side(&docs) && crypt.is_encrypted_side(&b));
+        assert_eq!(crypt.follow(Vec::new()), 0);
+        assert!(!crypt.is_encrypted_side(&b));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn finds_folders_by_inode() {

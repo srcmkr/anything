@@ -55,6 +55,13 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether `name` was scrambled by eCryptfs. Such names say nothing to
+/// anyone, wherever they are (an encrypted folder, a backup of one), so they
+/// are never indexed.
+fn is_scrambled(name: &str) -> bool {
+    name.starts_with("ECRYPTFS_FNEK_ENCRYPTED.")
+}
+
 /// Encrypted home folders (eCryptfs): the encrypted folder underneath each
 /// one, as mounted (often a link), and where it is mounted.
 pub fn ecryptfs_mounts(mountinfo: &str) -> Vec<(String, String)> {
@@ -74,16 +81,27 @@ pub fn ecryptfs_mounts(mountinfo: &str) -> Vec<(String, String)> {
 
 /// Folders to skip on this machine: mount points of file systems that are
 /// not local disks, and the encrypted side of encrypted home folders (it
-/// holds the same files again, under scrambled names).
+/// holds the same files again, under scrambled names). Mounts come and go,
+/// so ask again before every check.
 pub fn foreign_mounts_here() -> Vec<String> {
     let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else { return Vec::new() };
     let mut skip = foreign_mounts(&text);
-    for (lower, _) in ecryptfs_mounts(&text) {
-        if let Ok(real) = fs::canonicalize(&lower) {
-            skip.push(real.to_string_lossy().into_owned());
+    let mounted = ecryptfs_mounts(&text).into_iter().filter_map(|(lower, _)| fs::canonicalize(lower).ok());
+    for lower in mounted.chain(encrypted_sides(Path::new("/home/.ecryptfs"))) {
+        let lower = lower.to_string_lossy().into_owned();
+        if !skip.contains(&lower) {
+            skip.push(lower);
         }
     }
     skip
+}
+
+/// The encrypted side of every user's home folder, kept in one place by
+/// eCryptfs. A home is only mounted while its user is logged in; its
+/// encrypted side is there all the time.
+fn encrypted_sides(store: &Path) -> Vec<PathBuf> {
+    let Ok(users) = fs::read_dir(store) else { return Vec::new() };
+    users.flatten().map(|user| user.path().join(".Private")).filter(|lower| lower.is_dir()).collect()
 }
 
 /// Progress of a running scan, readable from other threads.
@@ -231,6 +249,9 @@ impl Walker<'_> {
             let file_name = item.file_name();
             let name = crate::name::from_os(&file_name);
             let name = name.as_ref();
+            if is_scrambled(name) {
+                continue;
+            }
             // The entry type comes with the name on most file systems.
             if let Ok(kind) = item.file_type()
                 && !kind.is_symlink()
@@ -453,8 +474,17 @@ pub fn reconcile(
     // Every folder with its path.
     let roots: Vec<u32> = (0..n as u32).filter(|&id| old.parent(id).is_none()).collect();
     let mut folders: Vec<(u32, PathBuf)> = Vec::new();
+    // Folders indexed before they were to be skipped: reading their parent
+    // again drops them.
+    let mut unwanted: Vec<u32> = Vec::new();
     let mut stack: Vec<(u32, PathBuf)> = roots.iter().map(|&id| (id, PathBuf::from("/"))).collect();
     while let Some((id, path)) = stack.pop() {
+        if let Some(parent) = old.parent(id)
+            && (is_scrambled(&old.name(id)) || skip.iter().any(|s| Path::new(s) == path))
+        {
+            unwanted.push(parent);
+            continue;
+        }
         for &child in &children[child_start[id as usize] as usize..child_start[id as usize + 1] as usize] {
             if old.flags(child) & (FLAG_DIR | FLAG_DEAD) == FLAG_DIR {
                 stack.push((child, path.join(crate::name::to_os(&old.name(child)))));
@@ -484,6 +514,9 @@ pub fn reconcile(
                 }
             }
         }
+    }
+    for parent in unwanted {
+        changed[parent as usize] = true;
     }
     let folders_checked = folders.len();
     finish(old, Walker { scope, skip, progress }, &folders, folders_checked, changed, now, child_start, children, roots, start)
@@ -758,6 +791,53 @@ mod tests {
         let settled = reconcile(&updated, &scope, &[], &Progress::default()).0.unwrap_or(updated);
         assert!(reconcile(&settled, &scope, &[], &Progress::default()).0.is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reconcile_drops_what_is_skipped_by_now() {
+        let root = tree("unwanted");
+        age(&root);
+        let base = root.to_str().unwrap().to_owned();
+        let scope = scope_for(&base);
+        let (index, _) = scan(&scope, &[], &Progress::default());
+        assert!(relative_paths(&index, &base).iter().any(|p| p.starts_with("/photos")));
+
+        // Nothing changed on disk, only what is to be skipped.
+        let skip = [format!("{base}/photos")];
+        let (updated, _) = reconcile(&index, &scope, &skip, &Progress::default());
+        let updated = updated.expect("the skipped folder goes");
+        let fresh = scan(&scope, &skip, &Progress::default()).0;
+        assert_eq!(relative_paths(&updated, &base), relative_paths(&fresh, &base));
+        assert!(!relative_paths(&updated, &base).iter().any(|p| p.starts_with("/photos")));
+        assert!(reconcile(&updated, &scope, &skip, &Progress::default()).0.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scrambled_names_are_never_indexed() {
+        let root = tree("scrambled");
+        let base = root.to_str().unwrap().to_owned();
+        let backup = root.join("photos/backup");
+        fs::create_dir_all(backup.join("ECRYPTFS_FNEK_ENCRYPTED.FXdir")).unwrap();
+        fs::write(backup.join("ECRYPTFS_FNEK_ENCRYPTED.FXdir/ECRYPTFS_FNEK_ENCRYPTED.FWa"), b"x").unwrap();
+        fs::write(backup.join("ECRYPTFS_FNEK_ENCRYPTED.FWb"), b"x").unwrap();
+        fs::write(backup.join("About ECRYPTFS_FNEK_ENCRYPTED.txt"), b"x").unwrap();
+        let (index, _) = scan(&scope_for(&base), &[], &Progress::default());
+        let paths = relative_paths(&index, &base);
+        let below: Vec<&String> = paths.iter().filter(|p| p.starts_with("/photos/backup/")).collect();
+        assert_eq!(below, ["/photos/backup/About ECRYPTFS_FNEK_ENCRYPTED.txt"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_encrypted_sides_of_homes_not_mounted() {
+        let store = std::env::temp_dir().join(format!("anything-scan-ecryptfs-{}", std::process::id()));
+        fs::create_dir_all(store.join("me/.Private/ECRYPTFS_FNEK_ENCRYPTED.x")).unwrap();
+        fs::create_dir_all(store.join("me/.ecryptfs")).unwrap();
+        fs::create_dir_all(store.join("other")).unwrap();
+        assert_eq!(encrypted_sides(&store), [store.join("me/.Private")]);
+        assert!(encrypted_sides(&store.join("missing")).is_empty());
+        fs::remove_dir_all(store).unwrap();
     }
 
     #[test]
